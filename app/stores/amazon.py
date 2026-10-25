@@ -20,7 +20,13 @@ logger = get_logger(__name__)
 
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})", re.IGNORECASE)
 CAPTCHA_TEXT_RE = re.compile(
-    r"Type the characters you see|not a robot|Robot Check|automated access to Amazon data",
+    r"Type the characters you see"
+    r"|not a robot"
+    r"|Robot Check"
+    r"|automated access to Amazon data"
+    r"|Click the button below to continue shopping"
+    r"|Continue shopping"
+    r"|Sorry, something went wrong",
     re.IGNORECASE,
 )
 PRICE_RE = re.compile(r"^[₹$][0-9,]+(\.[0-9]{2})?$")
@@ -111,6 +117,17 @@ class AmazonChecker(StoreChecker):
             status = "IN_STOCK"
         else:
             status = "UNKNOWN"
+            availability = ""
+            try:
+                availability = page.locator("#availability").first.inner_text(timeout=2000).strip()[:300]
+            except Exception:
+                pass
+            logger.warning(
+                "Amazon status UNKNOWN (title=%r, url=%s, availability=%r)",
+                title,
+                page.url,
+                availability,
+            )
 
         return StockResult(status=status, price=price, title=title)
 

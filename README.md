@@ -15,9 +15,10 @@ turned off.
      registrations (see the conversation flow below).
    - Opens each tracked product in Playwright Chromium, tries to apply the
      saved pincode, and reads **general** stock/price from multiple
-     signals (Buy Now / Add to Cart vs. Sold Out / Unavailable) — never a
-     single fragile check. See "Pincode accuracy" below for what this
-     does and doesn't confirm about your specific location.
+     signals (Buy Now / Add to Cart vs. Sold Out / Notify Me /
+     Unavailable) — never a single fragile check. See "Pincode accuracy"
+     below for what this does and doesn't confirm about your specific
+     location.
    - Notifies you on Telegram only when a product's status or price
      actually changes, never on every run.
 3. There is no server and no database. `watchlist.json` and
@@ -91,9 +92,17 @@ and pincodes) is visible to anyone who finds the repo. Your bot token
 never is — it stays a repository secret and is never committed.
 
 If you'd rather keep your watchlist private, make the repo private and
-widen the cron interval (e.g. every 20-30 minutes) to stay inside GitHub's
-~2000 free private-Action-minutes/month — Playwright runs aren't free in
-wall-clock terms.
+widen the cron interval to roughly **once an hour**. Each Playwright run
+is billed as one or two minutes, so a 5-minute schedule burns through
+GitHub's ~2000 free private-Action-minutes/month in a few days; even a
+20-30 minute schedule will not fit for long.
+
+Also note that GitHub's scheduled runs are **best-effort**: they are
+frequently delayed by many minutes (sometimes hours) under load, so a
+5-minute cron is not a guarantee of a 5-minute check. For dependable,
+fast checks, run `python monitor.py` from an always-on machine (a small
+VPS, Raspberry Pi, or a home machine). A local/residential run also
+avoids most of Amazon's datacenter-IP blocks.
 
 Setup:
 1. Push this repo to GitHub (public, per above).
