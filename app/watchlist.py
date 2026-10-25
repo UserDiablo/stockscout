@@ -4,8 +4,11 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import List, Optional, TypedDict
 
-from app.config import WATCHLIST_FILE
+from app.config import CHAT_ID, WATCHLIST_FILE
 from app.jsonstore import load_json, save_json
+from app.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class WatchlistEntry(TypedDict):
@@ -28,7 +31,21 @@ def make_id(store: str, product_id: str) -> str:
 
 
 def load_watchlist() -> List[WatchlistEntry]:
-    return load_json(WATCHLIST_FILE, [])
+    entries = load_json(WATCHLIST_FILE, [])
+    # The bot only accepts registrations from CHAT_ID, so every entry must
+    # notify that same chat. Older entries can still carry a stale chat id
+    # from whoever originally created this watchlist; sending to those ids
+    # fails with "chat not found" and silently loses every alert.
+    for entry in entries:
+        if str(entry.get("chat_id")) != CHAT_ID:
+            logger.warning(
+                "[%s] chat_id %s is not the configured CHAT_ID; notifying %s instead",
+                entry.get("id", "?"),
+                entry.get("chat_id"),
+                CHAT_ID,
+            )
+            entry["chat_id"] = CHAT_ID
+    return entries
 
 
 def save_watchlist(entries: List[WatchlistEntry]) -> None:

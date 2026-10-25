@@ -64,6 +64,7 @@ def _check_entry(session: BrowserSession, entry: WatchlistEntry) -> None:
                 entry["last_checked"] = _now()
                 return
 
+            checker.wait_until_ready(page)
             pincode_applied = checker.apply_pincode(page, entry["pincode"])
             entry["pincode_applied"] = pincode_applied
             result = checker.get_stock_status(page, pincode_applied)
@@ -94,24 +95,48 @@ def _check_entry(session: BrowserSession, entry: WatchlistEntry) -> None:
 
 
 def _handle_entry_change(entry: WatchlistEntry, result: StockResult) -> None:
-    status_changed = result.status != entry.get("status")
+    previous_status = entry.get("status", "UNKNOWN")
+    status_changed = result.status != previous_status
     price_changed = (
         result.price is not None
         and entry.get("price") is not None
         and result.price != entry.get("price")
     )
 
+    status_notified = True
     if status_changed and result.status == "IN_STOCK":
-        notify_in_stock(result.title, result.price, entry["url"], entry["chat_id"])
-    elif status_changed and result.status == "OUT_OF_STOCK":
-        notify_out_of_stock(result.title, entry["chat_id"])
+        status_notified = notify_in_stock(
+            result.title, result.price, entry["url"], entry["chat_id"]
+        )
+    elif (
+        status_changed
+        and result.status == "OUT_OF_STOCK"
+        and previous_status == "IN_STOCK"
+    ):
+        # Only report going out of stock when we actually saw it in stock
+        # before. A first-ever OUT_OF_STOCK reading is just establishing the
+        # baseline, not a change worth pinging the user about.
+        status_notified = notify_out_of_stock(result.title, entry["chat_id"])
 
+    price_notified = True
     if price_changed:
-        notify_price_change(entry.get("price"), result.price, entry["url"], entry["chat_id"])
+        price_notified = notify_price_change(
+            entry.get("price"), result.price, entry["url"], entry["chat_id"]
+        )
 
-    entry["title"] = result.title or entry.get("title", "")
-    entry["status"] = result.status
-    entry["price"] = result.price if result.price is not None else entry.get("price")
+    title = (result.title or "").strip()
+    if title and not title.lower().startswith("loading "):
+        entry["title"] = title
+    # A blocked/captcha/loading page must not erase the last known status;
+    # otherwise the next successful check looks like a fresh change and can
+    # either duplicate or entirely miss an alert.
+    #
+    # If Telegram failed, keep the old value so the next run retries the
+    # alert instead of silently swallowing it.
+    if result.status != "UNKNOWN" and status_notified:
+        entry["status"] = result.status
+    if result.price is not None and price_notified:
+        entry["price"] = result.price
 
 
 def _save_screenshot(page, entry_id: str) -> Optional[str]:

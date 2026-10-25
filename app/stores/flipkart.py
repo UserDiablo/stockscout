@@ -61,7 +61,11 @@ class FlipkartChecker(StoreChecker):
         logger.info("Flipkart stock signals: %s (pincode_applied=%s)", signals, pincode_applied)
 
         positive = signals["buy_now"] or signals["add_to_cart"]
-        negative = signals["sold_out"] or signals["unavailable"]
+        negative = (
+            signals["sold_out"]
+            or signals["unavailable"]
+            or signals["notify_me"]
+        )
         # "Not deliverable"/"Delivery unavailable" is shown generically by
         # Flipkart for ANY guest session with no confirmed address -- it is
         # not evidence the product is actually unavailable. Only treat it
@@ -103,8 +107,15 @@ class FlipkartChecker(StoreChecker):
             or visible(page.get_by_text("Buy Now", exact=False)),
             "add_to_cart": visible(page.get_by_role("button", name="ADD TO CART"))
             or visible(page.get_by_text("Add to cart", exact=False)),
+            # When a product is unavailable, Flipkart replaces the buy button
+            # with a "Notify Me" button instead of saying "Sold Out". Without
+            # this signal every out-of-stock page looked like UNKNOWN, so a
+            # later restock was never recognised as a status change.
+            "notify_me": visible(page.get_by_role("button", name=re.compile("Notify Me", re.IGNORECASE)))
+            or visible(page.get_by_text("Notify Me", exact=False)),
             "sold_out": visible(page.get_by_text("Sold Out", exact=False)),
-            "unavailable": visible(page.get_by_text("Currently Unavailable", exact=False)),
+            "unavailable": visible(page.get_by_text("Currently Unavailable", exact=False))
+            or visible(page.get_by_text("Out of Stock", exact=False)),
             "delivery_unavailable": visible(page.get_by_text("Delivery unavailable", exact=False))
             or visible(page.get_by_text("not deliverable", exact=False)),
         }

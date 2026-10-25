@@ -10,7 +10,7 @@ from __future__ import annotations
 
 from typing import Optional
 
-from playwright.sync_api import BrowserContext, Page, sync_playwright
+from playwright.sync_api import BrowserContext, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
 from app.config import HEADLESS, PROFILE_DIR
 from app.logger import get_logger
@@ -43,7 +43,14 @@ class BrowserSession:
         page = self._context.new_page()
         logger.info("Opening: %s", url)
         page.goto(url, wait_until="domcontentloaded", timeout=60000)
-        page.wait_for_timeout(3000)
+        try:
+            # Give the store's client-side code a chance to render the buy
+            # buttons; domcontentloaded alone can fire while the page still
+            # shows a "Loading..." shell.
+            page.wait_for_load_state("load", timeout=15000)
+        except PlaywrightTimeoutError:
+            logger.debug("Page did not reach 'load' within 15s; continuing anyway")
+        page.wait_for_timeout(2000)
         return page
 
     def __exit__(self, exc_type, exc_val, exc_tb) -> None:

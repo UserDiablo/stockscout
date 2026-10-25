@@ -50,6 +50,12 @@ class StoreChecker(ABC):
         to any guest session with no confirmed address, which must not be
         treated as a real unavailability signal."""
 
+    def wait_until_ready(self, page: Page) -> None:
+        """Optional hook: wait for store-specific content that carries the
+        stock signals. The default no-op is fine for fast server-rendered
+        pages; slow client-rendered stores override it."""
+        return None
+
     def validate(self, page: Page, expected_product_id: str) -> ValidationResult:
         """Confirm the page still resolves to the product we registered --
         guards against redirects to a different/error page."""

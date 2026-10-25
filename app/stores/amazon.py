@@ -11,7 +11,7 @@ from __future__ import annotations
 import re
 from typing import Optional
 
-from playwright.sync_api import Page
+from playwright.sync_api import Page, TimeoutError as PlaywrightTimeoutError
 
 from app.logger import get_logger
 from app.stores.base import StockResult, StoreChecker
@@ -19,7 +19,10 @@ from app.stores.base import StockResult, StoreChecker
 logger = get_logger(__name__)
 
 ASIN_RE = re.compile(r"/(?:dp|gp/product)/([A-Z0-9]{10})", re.IGNORECASE)
-CAPTCHA_TEXT_RE = re.compile(r"Type the characters you see", re.IGNORECASE)
+CAPTCHA_TEXT_RE = re.compile(
+    r"Type the characters you see|not a robot|Robot Check|automated access to Amazon data",
+    re.IGNORECASE,
+)
 PRICE_RE = re.compile(r"^[₹$][0-9,]+(\.[0-9]{2})?$")
 DELIVER_TO_RE = re.compile(r"Deliver to|location", re.IGNORECASE)
 APPLY_RE = re.compile(r"Apply|Done", re.IGNORECASE)
@@ -63,7 +66,21 @@ class AmazonChecker(StoreChecker):
             logger.warning("Could not set Amazon pincode: %s", exc)
         return False
 
-    def _is_captcha(self, page: Page) -> bool:
+    def wait_until_ready(self, page: Page) -> None:
+        # On a cold profile Amazon sometimes finishes loading the title
+        # before rendering the availability/buy box. Reading signals too
+        # early yields UNKNOWN and looks like a blocked page.
+        try:
+            page.wait_for_selector(
+                "#availability, #add-to-cart-button, #captchacharacters, "
+                "form[action*='validateCaptcha']",
+                state="visible",
+                timeout=12000,
+            )
+        except PlaywrightTimeoutError:
+            logger.warning("Amazon availability/buy box did not appear within 12s")
+
+    def _is_blocked(self, page: Page) -> bool:
         if "validateCaptcha" in page.url:
             return True
         try:
@@ -74,8 +91,11 @@ class AmazonChecker(StoreChecker):
     def get_stock_status(self, page: Page, pincode_applied: bool = False) -> StockResult:
         title = (page.title() or "").strip()
 
-        if self._is_captcha(page):
-            logger.warning("Amazon captcha/block page detected, returning UNKNOWN")
+        # Chromium keeps the tab title as "Loading <url>" while navigation
+        # is still stuck/blocked. Treat that as unknown rather than letting
+        # it overwrite the last good product title/status.
+        if title.lower().startswith("loading ") or self._is_blocked(page):
+            logger.warning("Amazon captcha/block/loading page detected, returning UNKNOWN")
             return StockResult(status="UNKNOWN", price=None, title=title)
 
         price = self._get_price(page)
@@ -115,10 +135,17 @@ class AmazonChecker(StoreChecker):
         # Amazon's visible price is usually split across sibling spans
         # (whole/fraction); the full string lives in a hidden .a-offscreen
         # span specifically so screen readers (and we) can read it in one go.
+        # .a-offscreen is deliberately clipped off-screen, so is_visible()
+        # can be false even though the text is the real full price. Read its
+        # text instead of requiring visibility.
         try:
-            offscreen = page.locator("span.a-price .a-offscreen").first
-            if offscreen.is_visible(timeout=2000):
-                return offscreen.inner_text().strip()
+            offscreen = page.locator(
+                "#corePriceDisplay_desktop_feature_div span.a-offscreen, "
+                "span.a-price .a-offscreen"
+            ).first
+            text = offscreen.text_content(timeout=3000)
+            if text and text.strip():
+                return text.strip()
         except Exception:
             pass
         try:
