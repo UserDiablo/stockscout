@@ -1,19 +1,10 @@
 name: Stock Watchlist Monitor
 
 on:
-  schedule:
-    - cron: "*/5 * * * *"
+  # Local mode is the primary setup (run_forever.py). This workflow is
+  # kept as an optional manual fallback; it has no schedule so it cannot
+  # race the local watcher or send duplicate notifications.
   workflow_dispatch: {}
-  # Run immediately when the monitor code changes. State commits made by
-  # this workflow only touch watchlist.json/bot_state.json, which are not
-  # in `paths`, so they cannot trigger a loop.
-  push:
-    branches: [main]
-    paths:
-      - "app/**"
-      - "monitor.py"
-      - "requirements.txt"
-      - ".github/workflows/monitor.yml"
 
 permissions:
   contents: write

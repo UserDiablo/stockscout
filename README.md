@@ -1,8 +1,9 @@
 # Stock Watchlist Bot
 
 A Telegram bot that watches Flipkart and Amazon product pages and tells
-you the moment something becomes available — for free, with your machine
-turned off.
+you the moment something becomes available. The recommended setup runs
+continuously on your own machine (a home PC, Raspberry Pi, or small VPS);
+an optional GitHub Actions workflow can run it in the cloud instead.
 
 ## How it works
 
@@ -10,9 +11,10 @@ turned off.
    Flipkart or Amazon product link, then send your delivery pincode in a
    follow-up message. The bot replies with a confirmation and starts
    tracking it.
-2. Every 5 minutes, a GitHub Actions workflow runs `monitor.py`, which:
+2. A runner executes `monitor.py` once per interval (default **60
+   seconds**), which:
    - Polls Telegram for any new messages and turns them into watchlist
-     registrations (see the conversation flow below).
+     registrations or `/list` / `/remove` commands (see below).
    - Opens each tracked product in Playwright Chromium, tries to apply the
      saved pincode, and reads **general** stock/price from multiple
      signals (Buy Now / Add to Cart vs. Sold Out / Notify Me /
@@ -23,9 +25,8 @@ turned off.
      actually changes, never on every run.
 3. There is no server and no database. `watchlist.json` and
    `bot_state.json` (the Telegram offset + anything pending a pincode)
-   are committed back to this repo by the workflow itself after each run
-   — "git as the database." This is what lets it run for free with
-   nothing on your machine.
+   hold all state. In local mode they are updated in place; the optional
+   GitHub workflow commits them back to the repo after each run.
 
 ## Conversation flow
 
@@ -41,6 +42,33 @@ You can also send the link and pincode in one message. Sending a link
 from an unsupported store gets an explicit rejection rather than silence.
 Sending a pincode with nothing pending gets told to send a link first.
 A pending link expires after 30 minutes if no pincode follows.
+
+### Managing products from Telegram
+
+| Command | What it does |
+|---|---|
+| send a product link | Starts tracking it (then send the pincode) |
+| `/list` | Show every tracked product with its number, status, and price |
+| `/remove 2` | Stop tracking product number 2 from the latest `/list` |
+| `/remove <product-id>` or `/remove <url>` | Remove that specific product |
+| `/remove all` | Remove everything |
+| `/help` | Show the command list |
+
+Example:
+
+```
+You:  /list
+Bot:  1. HP OMEN 16 ... FLIPKART · OUT_OF_STOCK · ₹1,38,029
+      2. Sony PlayStation Gift Card AMAZON · IN_STOCK · ₹3,999.00
+
+You:  /remove 1
+Bot:  Removed HP OMEN 16 ...
+```
+
+Using the bot is safer than editing `watchlist.json` by hand: it validates
+the link, extracts the product id, and keeps the chat id consistent. If
+you do edit the file manually, stop the watcher first (otherwise its next
+save can overwrite your edit).
 
 Only messages from the `CHAT_ID` configured below are processed — anyone
 else messaging the bot is ignored.
@@ -71,51 +99,87 @@ nor price reading actually requires being logged in.
 python monitor.py
 ```
 
+### Run continuously (recommended)
+
+```bash
+python run_forever.py
+```
+
+This starts one full cycle every `CHECK_INTERVAL` seconds (set to `60` in
+`.env` for 1-minute checks). If a cycle takes longer than the interval,
+the next one starts immediately after it instead of overlapping.
+
+To keep it running in the background and restart it after crashes/login,
+use a systemd **user** service:
+
+```ini
+# ~/.config/systemd/user/stockscout.service
+[Unit]
+Description=StockScout Telegram monitor
+After=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/StockScout
+ExecStart=%h/StockScout/.venv/bin/python %h/StockScout/run_forever.py
+Restart=always
+RestartSec=10
+Environment=PYTHONUNBUFFERED=1
+
+[Install]
+WantedBy=default.target
+```
+
+```bash
+systemctl --user daemon-reload
+systemctl --user enable --now stockscout
+loginctl enable-linger "$USER"   # keep running when you are logged out
+journalctl --user -u stockscout -f
+```
+
+Adjust `WorkingDirectory` / `ExecStart` if the repo is not at
+`~/StockScout`.
+
 ## Configuration (`.env`)
 
 | Variable | Purpose |
 |---|---|
 | `BOT_TOKEN` | Telegram bot token |
 | `CHAT_ID` | The only chat the bot will accept registrations from |
-| `CHECK_INTERVAL` | Seconds between checks (informational; GitHub Actions uses its own cron) |
+| `CHECK_INTERVAL` | Seconds between cycles in local mode (default `60`) |
 | `HEADLESS` | `true`/`false` — run Chromium headless |
 
 Product links and pincodes are **not** environment variables anymore —
 they're submitted via Telegram and stored in `watchlist.json`.
 
-## GitHub Actions: free, always-on, by design
+## Optional: GitHub Actions
 
-This repo is meant to be **public**. GitHub Actions is unlimited and free
-on public repos, which is what makes 5-minute checks sustainable forever
-at zero cost. The trade-off: `watchlist.json` (your tracked product links
-and pincodes) is visible to anyone who finds the repo. Your bot token
-never is — it stays a repository secret and is never committed.
+Local mode is recommended: it is reliable, it can check every minute, and
+a residential IP avoids most of Amazon's datacenter blocks. GitHub
+Actions remains available as a **manual** fallback
+(`workflow_dispatch`); it has no cron trigger so it cannot race the local
+watcher. Do not run both at the same time — they would overwrite each
+other's state and send duplicate notifications.
 
-If you'd rather keep your watchlist private, make the repo private and
-widen the cron interval to roughly **once an hour**. Each Playwright run
-is billed as one or two minutes, so a 5-minute schedule burns through
-GitHub's ~2000 free private-Action-minutes/month in a few days; even a
-20-30 minute schedule will not fit for long.
+If you do want cloud checks:
 
-Also note that GitHub's scheduled runs are **best-effort**: they are
-frequently delayed by many minutes (sometimes hours) under load, so a
-5-minute cron is not a guarantee of a 5-minute check. For dependable,
-fast checks, run `python monitor.py` from an always-on machine (a small
-VPS, Raspberry Pi, or a home machine). A local/residential run also
-avoids most of Amazon's datacenter-IP blocks.
+- Make the repo **public** if you want unlimited Actions minutes. On a
+  private repo, each Playwright run is billed as one or two minutes, so a
+  5-minute schedule burns through the ~2000 free private minutes/month in
+  a few days; even hourly is the practical limit.
+- Add repository secrets `BOT_TOKEN` and `CHAT_ID`.
+- Re-add a `schedule` trigger to `.github/workflows/monitor.yml`.
+- Expect delays: GitHub's scheduled runs are **best-effort** and are
+  frequently delayed by many minutes (sometimes hours) under load. A
+  5-minute cron is not a guarantee of a 5-minute check.
+- Amazon frequently returns CAPTCHA/block pages to GitHub-hosted runner
+  IPs. The checker reports `UNKNOWN` for those runs instead of a false
+  stock alert, so Amazon coverage in the cloud is spotty.
 
-Setup:
-1. Push this repo to GitHub (public, per above).
-2. Add repository secrets: `BOT_TOKEN`, `CHAT_ID`.
-3. The workflow (`.github/workflows/monitor.yml`) runs every 5 minutes and
-   on manual `workflow_dispatch`. After each run it commits
-   `watchlist.json`/`bot_state.json` back to the repo (rebasing and
-   retrying once if another run pushed in between) so the next run
-   remembers everything.
-
-On repeated per-product failures, a screenshot is uploaded as a workflow
-artifact and a Telegram error is sent — one bad product never blocks the
-rest of the watchlist.
+The workflow still commits `watchlist.json`/`bot_state.json` back to the
+repo after each run (rebasing and retrying once if another run pushed in
+between). On repeated per-product failures, a screenshot is uploaded as
+a workflow artifact and a Telegram error is sent.
 
 ## Pincode accuracy: general availability only, not location-confirmed
 
@@ -125,7 +189,8 @@ work in an automated browser** — it's a map-search widget that never
 returns location suggestions for a headless session, and there's no URL
 parameter that bypasses it either. As a result, notifications reflect
 **general product availability** (Buy Now/Add to Cart visible vs. Sold
-Out/Unavailable) — not confirmed delivery to your exact pincode.
+Out/Notify Me/Unavailable) — not confirmed delivery to your exact
+pincode.
 
 Two important consequences of this:
 - Flipkart shows a generic "Not deliverable at your location" message to
@@ -137,16 +202,17 @@ Two important consequences of this:
 - If you want delivery confirmed to your real address, run `login.py`
   locally, log into your actual Flipkart account, and save your address.
   Local runs (on your own machine) will then reflect your real saved
-  address. This does **not** carry over to the GitHub Actions cron, since
-  a logged-in session can't be committed to a public repo.
+  address. This does **not** carry over to GitHub Actions, since a
+  logged-in browser profile can't be committed to the repo.
 
 ## Amazon is less reliable than Flipkart
 
 Amazon aggressively rate-limits and CAPTCHAs automated traffic, especially
 from shared datacenter IPs like GitHub-hosted runners. The Amazon checker
 detects captcha/block pages and degrades to `UNKNOWN` (logged, never
-notified as a false stock change) rather than guessing. Expect occasional
-gaps in Amazon coverage; Flipkart checks are far steadier.
+notified as a false stock change) rather than guessing. Local/residential
+runs work far better; from GitHub Actions expect frequent Amazon gaps.
+Flipkart checks are steadier in both modes.
 
 ## Project layout
 
@@ -158,11 +224,12 @@ app/
     amazon.py     Amazon ASIN extraction + captcha-aware stock/price detection
   browser.py      BrowserSession: one persistent Chromium context per run
   telegram.py     Telegram Bot API: sendMessage/getUpdates + notify_* helpers
-  telegram_bot.py Chat-based registration flow (link -> pincode -> watchlist entry)
+  telegram_bot.py Chat flow: add via link+pincode, /list, /remove
   watchlist.py    Typed helpers over watchlist.json
   jsonstore.py    Generic JSON load/save
   config.py       Loads and validates .env
   logger.py       Shared structured logging
-monitor.py        Entry point: poll Telegram -> check every entry -> notify -> save
+monitor.py        One cycle: poll Telegram -> check every entry -> notify -> save
+run_forever.py    Local loop: run one cycle every CHECK_INTERVAL seconds
 login.py          Optional one-time local helper to warm up the persistent profile
 ```

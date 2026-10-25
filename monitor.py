@@ -98,7 +98,8 @@ def _handle_entry_change(entry: WatchlistEntry, result: StockResult) -> None:
     previous_status = entry.get("status", "UNKNOWN")
     status_changed = result.status != previous_status
     price_changed = (
-        result.price is not None
+        result.status == "IN_STOCK"
+        and result.price is not None
         and entry.get("price") is not None
         and result.price != entry.get("price")
     )
